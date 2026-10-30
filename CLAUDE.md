@@ -190,3 +190,24 @@ This is a cereal shop, not a supermarket — the model reflects the trade.
 The codebase explains *why*, not *what*. Comments are reserved for decisions a reader would
 otherwise undo — the ones above all came from source comments. Match that: skip narration of what
 the line does, and leave a note when you've chosen something non-obvious for a reason.
+
+## Releases and git
+
+Every installer handed to a shop must be traceable to the exact code it was built from, so a
+bug report from the field can be reproduced.
+
+- **Commit after each finished feature**, with `npm run typecheck` and `npm test` passing first.
+  The message lists what changed, grouped by area.
+- **Bump `"version"` in package.json for each installer.** The installer file is named
+  `Duka POS Setup <version>.exe`, so an unchanged version overwrites the previous build.
+- **Tag every installer build**: `git tag -a v<version> -m "..."`, then push both
+  `main` and the tag. `git checkout <tag>` recovers what a shop is running.
+- **Show users the change**: set new steps and a new `WHATS_NEW_VERSION` in
+  `src/renderer/src/components/Walkthrough.tsx`. Everyone sees the What's new tour once, and the
+  same steps belong in the full `?` guide (`STEPS`) for later reference.
+- **Never commit** `out/`, installers, `node_modules`, `.env` or any `.db` file. Shop data is
+  protected by the app's backups, not by git.
+- `npm run dist` writes to `%LOCALAPPDATA%\Temp\duka-pos-dist` (see `build.directories.output`).
+  Copy the installer out before handing it over; Windows may clean Temp. If electron-builder fails
+  with `spawn powershell.exe ENOENT`, put `C:\Windows\System32\WindowsPowerShell\v1.0` on `PATH`
+  for that run.
