@@ -92,6 +92,7 @@ const posApi: PosApi = {
 
   listCustomerBalances: () => ipcRenderer.invoke(IPC_CHANNELS.listCustomerBalances),
   recordDebtRepayment: (input: DebtRepaymentInput) => ipcRenderer.invoke(IPC_CHANNELS.recordDebtRepayment, input),
+  listRecentDebtRepayments: (limit: number) => ipcRenderer.invoke(IPC_CHANNELS.listRecentDebtRepayments, limit),
   recordCustomerDebt: (input: CustomerDebtInput) => ipcRenderer.invoke(IPC_CHANNELS.recordCustomerDebt, input),
   getCustomerHistory: (customerName: string) => ipcRenderer.invoke(IPC_CHANNELS.getCustomerHistory, customerName),
 

@@ -405,6 +405,16 @@ export interface DebtRepaymentRecord extends DebtRepaymentInput {
   createdAt: string
 }
 
+/** A repayment as Transactions lists it, shop-wide. */
+export interface DebtRepaymentEntry extends DebtRepaymentRecord {
+  /** Set when the money was taken at checkout alongside a new sale. */
+  saleId: number | null
+  /** VOID when the sale it was taken with was voided, which reverses it. */
+  status: 'COMPLETED' | 'VOID'
+  /** Whoever had the shift open, as repayments carry no user of their own. */
+  recordedBy: string | null
+}
+
 export interface CustomerDebtInput {
   shiftId: number
   customerName: string
@@ -831,6 +841,7 @@ export interface PosApi {
 
   listCustomerBalances(): Promise<CustomerBalance[]>
   recordDebtRepayment(input: DebtRepaymentInput): Promise<DebtRepaymentRecord>
+  listRecentDebtRepayments(limit: number): Promise<DebtRepaymentEntry[]>
   recordCustomerDebt(input: CustomerDebtInput): Promise<CustomerDebtRecord>
   getCustomerHistory(customerName: string): Promise<CustomerHistoryEvent[]>
 
@@ -928,6 +939,7 @@ export const IPC_CHANNELS = {
   markTakeHomeReviewed: 'consumption:markReviewed',
   listCustomerBalances: 'debt:listCustomerBalances',
   recordDebtRepayment: 'debt:recordRepayment',
+  listRecentDebtRepayments: 'debt:listRecentRepayments',
   recordCustomerDebt: 'debt:recordDebt',
   getCustomerHistory: 'debt:customerHistory',
   getSettings: 'settings:getAll',

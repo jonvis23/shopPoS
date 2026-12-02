@@ -1,6 +1,6 @@
 {
   "name": "duka-pos-cereal-edition",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "//productName": "Electron reads the app name from HERE, not from build.productName. Without this the installed app fell back to `name` and stored its database in %APPDATA%\\duka-pos-cereal-edition — the same folder `npm run dev` uses — so a fresh install opened the development database instead of a new one.",
   "productName": "Duka POS",
@@ -13,7 +13,7 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "dist":"electron-vite build && electron-builder --win --publish=never"
+    "dist": "electron-vite build && electron-builder --win --publish=never"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

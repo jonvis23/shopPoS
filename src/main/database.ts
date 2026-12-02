@@ -31,6 +31,7 @@ import type {
   CustomerHistoryEvent,
   DashboardSnapshot,
   DebtRepaymentInput,
+  DebtRepaymentEntry,
   DebtRepaymentRecord,
   DomesticConsumptionInput,
   DomesticConsumptionRecord,
@@ -226,7 +227,9 @@ CREATE TABLE IF NOT EXISTS debt_repayments (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   -- Set when the repayment was taken alongside a sale, so voiding that sale can reverse it.
   sale_id INTEGER,
-  status TEXT DEFAULT 'COMPLETED'
+  status TEXT DEFAULT 'COMPLETED',
+  -- Who took the money. The shift's name is not enough: a shift can be handed over.
+  recorded_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS customer_debt_entries (
@@ -663,7 +666,11 @@ export class PosDatabase {
   // Rows are written by the normal insert paths so they are correct in every other
   // respect, then dragged back in time here — CURRENT_TIMESTAMP would otherwise
   // stamp six weeks of practice trading as having all happened this second.
-  backdate(table: 'sales' | 'expenses' | 'stock_receipts' | 'customer_debt_entries', id: number, utc: string): void {
+  backdate(
+    table: 'sales' | 'expenses' | 'stock_receipts' | 'customer_debt_entries' | 'debt_repayments',
+    id: number,
+    utc: string
+  ): void {
     this.db.prepare(`UPDATE ${table} SET created_at = ? WHERE id = ?`).run(utc, id)
   }
 
@@ -755,6 +762,7 @@ export class PosDatabase {
     this.ensureColumn('sales', 'voided_at', 'DATETIME')
     this.ensureColumn('debt_repayments', 'sale_id', 'INTEGER')
     this.ensureColumn('debt_repayments', 'status', "TEXT DEFAULT 'COMPLETED'")
+    this.ensureColumn('debt_repayments', 'recorded_by', 'TEXT')
     this.ensureColumn('shifts', 'opening_notes', 'TEXT')
     this.ensureColumn('shifts', 'total_sales', 'REAL')
     this.ensureColumn('shifts', 'total_expenses', 'REAL')
@@ -2053,9 +2061,9 @@ export class PosDatabase {
     if (repayment) {
       this.db
         .prepare(
-          'INSERT INTO debt_repayments (shift_id, customer_name, amount_paid, payment_method, sale_id) VALUES (?, ?, ?, ?, ?)'
+          'INSERT INTO debt_repayments (shift_id, customer_name, amount_paid, payment_method, sale_id, recorded_by) VALUES (?, ?, ?, ?, ?, ?)'
         )
-        .run(input.shiftId, customerName, repayment.amount, repayment.paymentMethod, saleId)
+        .run(input.shiftId, customerName, repayment.amount, repayment.paymentMethod, saleId, actingUser.name)
     }
 
     return saleId
@@ -2616,13 +2624,15 @@ export class PosDatabase {
     }
   }
 
-  recordDebtRepayment(input: DebtRepaymentInput): DebtRepaymentRecord {
+  recordDebtRepayment(input: DebtRepaymentInput, actingUser?: SessionUser): DebtRepaymentRecord {
     if (input.amountPaid <= 0) throw new Error('Repayment amount must be greater than zero')
     const customerName = this.canonicalCustomerName(input.customerName)
     this.assertRepaymentWithinBalance(customerName, input.amountPaid)
     const result = this.db
-      .prepare('INSERT INTO debt_repayments (shift_id, customer_name, amount_paid, payment_method) VALUES (?, ?, ?, ?)')
-      .run(input.shiftId, customerName, input.amountPaid, input.paymentMethod)
+      .prepare(
+        'INSERT INTO debt_repayments (shift_id, customer_name, amount_paid, payment_method, recorded_by) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(input.shiftId, customerName, input.amountPaid, input.paymentMethod, actingUser?.name ?? null)
     const row = this.db
       .prepare('SELECT * FROM debt_repayments WHERE id = ?')
       .get(Number(result.lastInsertRowid)) as {
@@ -2641,6 +2651,41 @@ export class PosDatabase {
       paymentMethod: row.payment_method,
       createdAt: toIsoUtc(row.created_at),
     }
+  }
+
+  // Voided repayments are included so Transactions can show them struck through next to
+  // the voided sale they came with; totals must skip them.
+  listRecentDebtRepayments(limit: number): DebtRepaymentEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT r.id, r.shift_id, r.customer_name, r.amount_paid, r.payment_method, r.created_at, r.sale_id,
+                COALESCE(r.status, 'COMPLETED') AS status, COALESCE(r.recorded_by, s.user_name) AS recorded_by
+         FROM debt_repayments r
+         LEFT JOIN shifts s ON s.id = r.shift_id
+         ORDER BY r.id DESC LIMIT ?`
+      )
+      .all(limit) as Array<{
+      id: number
+      shift_id: number
+      customer_name: string
+      amount_paid: number
+      payment_method: 'CASH' | 'MPESA'
+      created_at: string
+      sale_id: number | null
+      status: string
+      recorded_by: string | null
+    }>
+    return rows.map((row) => ({
+      id: row.id,
+      shiftId: row.shift_id,
+      customerName: row.customer_name,
+      amountPaid: row.amount_paid,
+      paymentMethod: row.payment_method,
+      createdAt: toIsoUtc(row.created_at),
+      saleId: row.sale_id,
+      status: row.status === 'VOID' ? 'VOID' : 'COMPLETED',
+      recordedBy: row.recorded_by,
+    }))
   }
 
   getCustomerHistory(customerName: string): CustomerHistoryEvent[] {

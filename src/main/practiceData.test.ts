@@ -62,6 +62,21 @@ describe('practice shop feature scenarios', () => {
     expect(handedOver).toBe(true)
   })
 
+  it('shows debt being paid back: past days, and today by cash, M-Pesa, at the till and reversed', () => {
+    generatePracticeData(db, { days: 42, actingUser: owner, staff: [owner] })
+    const openShift = db.getActiveShift()!
+    const repayments = db.listRecentDebtRepayments(1000)
+
+    expect(repayments.some((r) => r.shiftId !== openShift.id)).toBe(true)
+    const today = repayments.filter((r) => r.shiftId === openShift.id)
+    expect(today.some((r) => r.saleId === null && r.paymentMethod === 'CASH')).toBe(true)
+    expect(today.some((r) => r.saleId === null && r.paymentMethod === 'MPESA')).toBe(true)
+    expect(today.some((r) => r.saleId !== null && r.status === 'COMPLETED')).toBe(true)
+    expect(today.some((r) => r.saleId !== null && r.status === 'VOID')).toBe(true)
+    // Repayments never exceed what was owed, so no customer is left in credit.
+    expect(db.listCustomerBalances().every((balance) => balance.outstanding >= -0.005)).toBe(true)
+  })
+
   it('leaves the open till with cashiers, so the owner is not the one who entered the pending deliveries', () => {
     generatePracticeData(db, { days: 6, actingUser: owner, staff: [owner] })
     const attention = db.getStockAttention(owner)

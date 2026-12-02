@@ -203,6 +203,15 @@ export function generatePracticeData(
       }
       times.sort((a, b) => a.getTime() - b.getTime())
 
+      // Only debt already owed when the day began can be paid back that day, so no
+      // repayment is ever stamped before the sale that created the debt.
+      const owedAtOpening = new Map(
+        db
+          .listCustomerBalances()
+          .filter((balance) => balance.outstanding > 0)
+          .map((balance) => [balance.customerName, balance.outstanding])
+      )
+
       for (const at of times) {
         // Most carts are one product; a few are two or three.
         const lineCount = random() < 0.72 ? 1 : random() < 0.85 ? 2 : 3
@@ -252,6 +261,24 @@ export function generatePracticeData(
         db.backdate('sales', sale.id, utc)
         if (sale.debtAmount > 0) db.backdateLatestDebtEntry(utc)
         salesMade += 1
+      }
+
+      // Customers clear old credit now and then, in round amounts, by cash or M-Pesa.
+      // Today is left to seedFeatureScenarios, which shows each kind on purpose.
+      if (!isLastDay && owedAtOpening.size > 0 && random() < 0.5) {
+        const payers = [...owedAtOpening.keys()].sort(() => random() - 0.5).slice(0, intBetween(1, 2))
+        for (const customerName of payers) {
+          const owed = owedAtOpening.get(customerName) ?? 0
+          const amount = Math.min(owed, Math.max(50, Math.round((owed * between(0.3, 1)) / 50) * 50))
+          if (!(amount > 0)) continue
+          const at = new Date(day)
+          at.setHours(intBetween(9, 18), intBetween(0, 59), 0, 0)
+          const repayment = db.recordDebtRepayment(
+            { shiftId: shift.id, customerName, amountPaid: amount, paymentMethod: random() < 0.6 ? 'CASH' : 'MPESA' },
+            cashier
+          )
+          db.backdate('debt_repayments', repayment.id, toUtc(at))
+        }
       }
 
       const expenseCount = random() < 0.45 ? 0 : intBetween(1, 3)
@@ -409,8 +436,71 @@ function seedFeatureScenarios(
     kind: 'MONTHLY',
   })
 
+  seedDebtPayments(db, { shiftId, cashier, manager, products })
+
   // Audit trail entries for the overrides. Each is written the way the real action writes it.
   db.logAudit(manager, 'FORCED_LOGOUT', `${cashier.name} logged out mid-shift: till frozen, needed at the counter`)
   db.logAudit(manager, 'SHIFT_OVERRIDE_SIGN_IN', `Another person signed in to ${cashier.name}'s shift: owner at the market`)
   db.logAudit(manager, 'EXIT_OVERRIDE', `Closed the app with ${cashier.name}'s shift still open: power cut, UPS flat`)
+}
+
+// Today's debt payments, one of each kind Transactions shows: cash and M-Pesa paid at the
+// Customers page, one taken at the till with a new sale, and one reversed because its sale
+// was voided. Taken from the customers who owe the most, so none can exceed a balance.
+function seedDebtPayments(
+  db: PosDatabase,
+  { shiftId, cashier, manager, products }: FeatureScenarioOptions
+): void {
+  const owing = db
+    .listCustomerBalances()
+    .filter((balance) => balance.outstanding >= 200)
+    .sort((a, b) => b.outstanding - a.outstanding)
+  if (owing.length === 0 || products.length === 0) return
+
+  const today = (hours: number, minutes: number) => {
+    const at = new Date()
+    at.setHours(hours, minutes, 0, 0)
+    return toUtc(at)
+  }
+  const roundedShare = (owed: number, share: number) => Math.max(50, Math.round((owed * share) / 50) * 50)
+
+  const payAtCustomers = (customerName: string, amount: number, method: 'CASH' | 'MPESA', at: string) => {
+    const repayment = db.recordDebtRepayment(
+      { shiftId, customerName, amountPaid: amount, paymentMethod: method },
+      cashier
+    )
+    db.backdate('debt_repayments', repayment.id, at)
+  }
+
+  // Pays for 2 kg in cash and clears some debt in the same visit.
+  const payAtCheckout = (customerName: string, amount: number, at: string) => {
+    const item = db.listProducts().find((product) => product.isActive && product.totalWeightKg >= 2)
+    if (!item) return null
+    const { price } = resolveUnitPrice(2, item.retailPricePerKg, item.wholesalePricePerKg)
+    const sale = db.recordSale(
+      {
+        shiftId,
+        customerName,
+        items: [{ productId: item.id, quantityKg: 2, unitPricePerKg: price }],
+        cashPaid: Math.ceil(lineSubtotal(2, price)),
+        mpesaPaid: 0,
+        discount: 0,
+        debtRepayment: { amount, paymentMethod: 'CASH' },
+      },
+      cashier
+    )
+    db.backdate('sales', sale.id, at)
+    const [repayment] = db.listRecentDebtRepayments(1)
+    db.backdate('debt_repayments', repayment.id, at)
+    return sale
+  }
+
+  const [first, second, third, fourth] = owing
+  payAtCustomers(first.customerName, roundedShare(first.outstanding, 0.5), 'CASH', today(9, 20))
+  if (second) payAtCustomers(second.customerName, second.outstanding, 'MPESA', today(11, 5))
+  if (third) payAtCheckout(third.customerName, roundedShare(third.outstanding, 0.4), today(14, 35))
+  if (fourth) {
+    const voided = payAtCheckout(fourth.customerName, roundedShare(fourth.outstanding, 0.3), today(16, 10))
+    if (voided) db.voidSale(voided.id,'Rung up for the wrong customer (practice sample)', manager)
+  }
 }

@@ -496,7 +496,11 @@ function registerIpcHandlers(database: PosDatabase): void {
   ipcMain.handle(IPC_CHANNELS.listCustomerBalances, () => database.listCustomerBalances())
   ipcMain.handle(IPC_CHANNELS.recordDebtRepayment, (_event, input: DebtRepaymentInput) => {
     if (!currentUser) throw new Error('Not authenticated')
-    return database.recordDebtRepayment(input)
+    return database.recordDebtRepayment(input, currentUser)
+  })
+  ipcMain.handle(IPC_CHANNELS.listRecentDebtRepayments, (_event, limit: number) => {
+    if (!currentUser) throw new Error('Not authenticated')
+    return database.listRecentDebtRepayments(limit)
   })
   ipcMain.handle(IPC_CHANNELS.recordCustomerDebt, (_event, input: CustomerDebtInput) => {
     if (!currentUser) throw new Error('Not authenticated')

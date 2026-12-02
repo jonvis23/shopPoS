@@ -1,10 +1,17 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import type { DashboardSnapshot, DomesticConsumptionRecord, ExpenseRecord, SaleRecord } from '../../../shared/ipc'
+import type {
+  DashboardSnapshot,
+  DebtRepaymentEntry,
+  DomesticConsumptionRecord,
+  ExpenseRecord,
+  SaleRecord,
+} from '../../../shared/ipc'
 import type { ToastState } from '../components/Toast'
 import { TransactionDetailModal } from '../components/pos/TransactionDetailModal'
 import { MiniCalendar } from '../components/MiniCalendar'
 import { CalendarIcon, ChevronDownIcon, SearchIcon, XIcon } from '../components/Icons'
 import { DayProductsChip } from '../components/DayProductsChip'
+import { DayDebtPaidChip } from '../components/DayDebtPaidChip'
 import { formatKgCompact, formatReceiptNumber, toCurrency } from '../../../shared/stock'
 import { formatDateTime, formatTime } from '../../../shared/datetime'
 
@@ -18,14 +25,19 @@ interface TransactionsPageProps {
   onEditSale: (sale: SaleRecord) => void
 }
 
-type PaymentFilter = 'ALL' | 'CASH' | 'MPESA' | 'SPLIT' | 'DEBT' | 'VOIDED' | 'TAKEHOME'
+type PaymentFilter = 'ALL' | 'CASH' | 'MPESA' | 'SPLIT' | 'DEBT' | 'REPAID' | 'VOIDED' | 'TAKEHOME'
 
 const FILTERS: Array<{ key: PaymentFilter; label: string; hint: string }> = [
-  { key: 'ALL', label: 'All', hint: 'Every sale, expense and take-home, however it was paid.' },
-  { key: 'CASH', label: 'Cash', hint: 'Paid entirely in cash — sales and expenses.' },
-  { key: 'MPESA', label: 'M-Pesa', hint: 'Paid entirely by M-Pesa — sales and expenses.' },
+  { key: 'ALL', label: 'All', hint: 'Every sale, debt payment, expense and take-home, however it was paid.' },
+  { key: 'CASH', label: 'Cash', hint: 'Paid entirely in cash — sales, debt payments and expenses.' },
+  { key: 'MPESA', label: 'M-Pesa', hint: 'Paid entirely by M-Pesa — sales, debt payments and expenses.' },
   { key: 'SPLIT', label: 'Split', hint: 'Sales settled with more than one method, e.g. part cash and part M-Pesa.' },
   { key: 'DEBT', label: 'Debt', hint: 'Sales left partly or wholly unpaid — the balance sits under Customers.' },
+  {
+    key: 'REPAID',
+    label: 'Debt paid',
+    hint: 'Money customers paid back against what they owed, by cash or M-Pesa — at the counter or from Customers.',
+  },
   { key: 'VOIDED', label: 'Voided', hint: 'Sales that were cancelled after being recorded. The stock went back.' },
   {
     key: 'TAKEHOME',
@@ -84,6 +96,16 @@ function expenseMatchesFilter(expense: ExpenseRecord, filter: PaymentFilter): bo
   return false
 }
 
+// A voided repayment only shows under All, next to the voided sale it came with:
+// every narrower view is about money that actually stayed in the till.
+function repaymentMatchesFilter(repayment: DebtRepaymentEntry, filter: PaymentFilter): boolean {
+  if (filter === 'ALL') return true
+  if (repayment.status === 'VOID') return false
+  if (filter === 'REPAID') return true
+  if (filter === 'CASH' || filter === 'MPESA') return repayment.paymentMethod === filter
+  return false
+}
+
 // Take-home has no payment method at all — no money changed hands, only stock —
 // so every money-shaped filter excludes it and it has a view of its own.
 function takeHomeMatchesFilter(filter: PaymentFilter): boolean {
@@ -96,6 +118,7 @@ interface DayGroup {
   key: string
   label: string
   sales: SaleRecord[]
+  repayments: DebtRepaymentEntry[]
   expenses: ExpenseRecord[]
   takeHome: DomesticConsumptionRecord[]
 }
@@ -111,6 +134,7 @@ export function TransactionsPage({
   const [sales, setSales] = useState<SaleRecord[]>([])
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([])
   const [takeHome, setTakeHome] = useState<DomesticConsumptionRecord[]>([])
+  const [repayments, setRepayments] = useState<DebtRepaymentEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [filter, setFilter] = useState<PaymentFilter>('ALL')
@@ -129,14 +153,16 @@ export function TransactionsPage({
   const load = async () => {
     setLoading(true)
     try {
-      const [saleRows, expenseRows, takeHomeRows] = await Promise.all([
+      const [saleRows, expenseRows, takeHomeRows, repaymentRows] = await Promise.all([
         window.electronAPI.listRecentSales(1000),
         window.electronAPI.listRecentExpenses(1000),
         window.electronAPI.listDomesticConsumption(1000),
+        window.electronAPI.listRecentDebtRepayments(1000),
       ])
       setSales(saleRows)
       setExpenses(expenseRows)
       setTakeHome(takeHomeRows)
+      setRepayments(repaymentRows)
     } catch (error) {
       showToast('error', error instanceof Error ? error.message : 'Could not load transactions')
     } finally {
@@ -182,6 +208,18 @@ export function TransactionsPage({
     })
   }, [expenses, filter, query, dateFilter])
 
+  const visibleRepayments = useMemo(() => {
+    return repayments.filter((repayment) => {
+      if (!repaymentMatchesFilter(repayment, filter)) return false
+      if (dateFilter && dayKey(new Date(repayment.createdAt)) !== dateFilter) return false
+      if (!query) return true
+      return (
+        repayment.customerName.toLowerCase().includes(query) ||
+        (repayment.saleId !== null && formatReceiptNumber(repayment.saleId).toLowerCase().includes(query))
+      )
+    })
+  }, [repayments, filter, query, dateFilter])
+
   const visibleTakeHome = useMemo(() => {
     return takeHome.filter((entry) => {
       if (!takeHomeMatchesFilter(filter)) return false
@@ -196,8 +234,9 @@ export function TransactionsPage({
     for (const sale of sales) keys.add(dayKey(new Date(sale.createdAt)))
     for (const expense of expenses) keys.add(dayKey(new Date(expense.createdAt)))
     for (const entry of takeHome) keys.add(dayKey(new Date(entry.createdAt)))
+    for (const repayment of repayments) keys.add(dayKey(new Date(repayment.createdAt)))
     return keys
-  }, [sales, expenses, takeHome])
+  }, [sales, expenses, takeHome, repayments])
 
   const groups = useMemo(() => {
     const map = new Map<string, DayGroup>()
@@ -206,36 +245,55 @@ export function TransactionsPage({
       const key = dayKey(date)
       let group = map.get(key)
       if (!group) {
-        group = { key, label: dayLabel(date), sales: [], expenses: [], takeHome: [] }
+        group = { key, label: dayLabel(date), sales: [], repayments: [], expenses: [], takeHome: [] }
         map.set(key, group)
       }
       return group
     }
     for (const sale of visibleSales) groupFor(sale.createdAt).sales.push(sale)
+    // Debt paid back is money in too, so it follows the sales and comes before expenses.
+    for (const repayment of visibleRepayments) groupFor(repayment.createdAt).repayments.push(repayment)
     // Expenses are appended to their day's group and rendered after the sales, so
     // the day reads as "here's what came in, then here's what went out".
     for (const expense of visibleExpenses) groupFor(expense.createdAt).expenses.push(expense)
     // Take-home comes last: stock that left the shelf without ever being sold.
     for (const entry of visibleTakeHome) groupFor(entry.createdAt).takeHome.push(entry)
-    return [...map.values()]
-  }, [visibleSales, visibleExpenses, visibleTakeHome])
+    // Groups are created in the order kinds are visited, so a day with only a repayment
+    // would otherwise land after older days; sort newest first explicitly.
+    return [...map.values()].sort((a, b) => {
+      const latest = (g: DayGroup) =>
+        [...g.sales, ...g.repayments, ...g.expenses, ...g.takeHome].reduce(
+          (max, row) => (row.createdAt > max ? row.createdAt : max),
+          ''
+        )
+      return latest(b).localeCompare(latest(a))
+    })
+  }, [visibleSales, visibleRepayments, visibleExpenses, visibleTakeHome])
 
   // The flat list has no day boundaries to hang expenses off, so there the two
   // kinds interleave strictly by time, newest first.
   const flatEntries = useMemo(() => {
     const entries: Array<
       | { kind: 'sale'; sale: SaleRecord }
+      | { kind: 'repayment'; repayment: DebtRepaymentEntry }
       | { kind: 'expense'; expense: ExpenseRecord }
       | { kind: 'takeHome'; entry: DomesticConsumptionRecord }
     > = [
       ...visibleSales.map((sale) => ({ kind: 'sale' as const, sale })),
+      ...visibleRepayments.map((repayment) => ({ kind: 'repayment' as const, repayment })),
       ...visibleExpenses.map((expense) => ({ kind: 'expense' as const, expense })),
       ...visibleTakeHome.map((entry) => ({ kind: 'takeHome' as const, entry })),
     ]
     const timeOf = (e: (typeof entries)[number]): string =>
-      e.kind === 'sale' ? e.sale.createdAt : e.kind === 'expense' ? e.expense.createdAt : e.entry.createdAt
+      e.kind === 'sale'
+        ? e.sale.createdAt
+        : e.kind === 'repayment'
+          ? e.repayment.createdAt
+          : e.kind === 'expense'
+            ? e.expense.createdAt
+            : e.entry.createdAt
     return entries.sort((a, b) => timeOf(b).localeCompare(timeOf(a)))
-  }, [visibleSales, visibleExpenses, visibleTakeHome])
+  }, [visibleSales, visibleRepayments, visibleExpenses, visibleTakeHome])
 
   const toggleDay = (key: string) => {
     setCollapsedDays((prev) => {
@@ -304,6 +362,9 @@ export function TransactionsPage({
         <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">Transactions</h2>
         <div className="text-sm text-slate-500 dark:text-slate-400">
           {visibleSales.length} of {sales.length} sale{sales.length === 1 ? '' : 's'}
+          {visibleRepayments.length > 0 && (
+            <> · {visibleRepayments.length} debt payment{visibleRepayments.length === 1 ? '' : 's'}</>
+          )}
           {visibleExpenses.length > 0 && (
             <> · {visibleExpenses.length} expense{visibleExpenses.length === 1 ? '' : 's'}</>
           )}
@@ -332,6 +393,7 @@ export function TransactionsPage({
               type="button"
               onClick={() => setFilter(f.key)}
               title={f.hint}
+              data-tour={f.key === 'REPAID' ? 'filter-repaid' : undefined}
               className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${
                 filter === f.key
                   ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/30'
@@ -452,6 +514,12 @@ export function TransactionsPage({
                             <span className="flex flex-wrap items-center gap-x-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-slate-500 shadow-sm dark:bg-slate-900 dark:text-slate-400">
                               {group.sales.length} Transaction{group.sales.length === 1 ? '' : 's'}
                               {canViewReports && <> · Revenue: {toCurrency(revenueTotal)}</>}
+                              {canViewReports && group.repayments.some((r) => r.status !== 'VOID') && (
+                                <>
+                                  <span>·</span>
+                                  <DayDebtPaidChip repayments={group.repayments} />
+                                </>
+                              )}
                               {canViewReports && expenseTotal > 0 && (
                                 <span className="text-red-500 dark:text-red-400">
                                   {' '}
@@ -484,6 +552,10 @@ export function TransactionsPage({
                           onEdit={() => onEditSale(sale)}
                           onVoidClick={() => setVoidTarget({ kind: 'sale', sale })}
                         />
+                      ))}
+                    {!collapsed &&
+                      group.repayments.map((repayment) => (
+                        <RepaymentRow key={`r${repayment.id}`} repayment={repayment} timeOnly />
                       ))}
                     {!collapsed &&
                       group.expenses.map((expense) => (
@@ -541,6 +613,8 @@ export function TransactionsPage({
                     onEdit={() => onEditSale(entry.sale)}
                     onVoidClick={() => setVoidTarget({ kind: 'sale', sale: entry.sale })}
                   />
+                ) : entry.kind === 'repayment' ? (
+                  <RepaymentRow key={`r${entry.repayment.id}`} repayment={entry.repayment} timeOnly={false} />
                 ) : entry.kind === 'expense' ? (
                   <ExpenseRow key={`e${entry.expense.id}`} expense={entry.expense} timeOnly={false} />
                 ) : (
@@ -655,6 +729,62 @@ interface TransactionRowProps {
   onView: () => void
   onEdit: () => void
   onVoidClick: () => void
+}
+
+// A customer paying back what they owed. Green and signed "+" like money in, but its
+// own label, because it is not a sale: the goods left on the day of the credit sale.
+function RepaymentRow({ repayment, timeOnly }: { repayment: DebtRepaymentEntry; timeOnly: boolean }) {
+  const voided = repayment.status === 'VOID'
+  return (
+    <tr
+      className={`border-t border-slate-100 bg-emerald-50/40 transition-colors hover:bg-emerald-50 dark:border-slate-800 dark:bg-emerald-500/5 dark:hover:bg-emerald-500/10 ${
+        voided ? 'opacity-60' : ''
+      }`}
+    >
+      <td className="px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+        Debt paid
+      </td>
+      <td className="px-4 py-2.5 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+        {timeOnly ? formatTime(repayment.createdAt) : formatDateTime(repayment.createdAt)}
+      </td>
+      <td className="whitespace-normal px-4 py-2.5">
+        <div className="font-medium text-slate-800 dark:text-slate-100">{repayment.customerName}</div>
+        {repayment.saleId !== null && (
+          <div className="text-xs text-slate-400">
+            Paid with sale <span className="font-mono">{formatReceiptNumber(repayment.saleId)}</span>
+          </div>
+        )}
+      </td>
+      <td className="px-4 py-2.5 text-xs text-slate-400">{repayment.recordedBy ?? '—'}</td>
+      <td
+        className={`px-4 py-2.5 font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 ${
+          voided ? 'line-through' : ''
+        }`}
+      >
+        +{toCurrency(repayment.amountPaid)}
+      </td>
+      <td className="px-4 py-2.5">
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          {repayment.paymentMethod === 'MPESA' ? 'M-Pesa' : 'Cash'}
+        </span>
+      </td>
+      <td className="px-4 py-2.5">
+        {voided ? (
+          <span
+            className="rounded-full bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-600 dark:bg-red-950/40 dark:text-red-400"
+            title="Reversed when the sale it was taken with was voided"
+          >
+            Voided
+          </span>
+        ) : (
+          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
+            Received
+          </span>
+        )}
+      </td>
+      <td className="px-4 py-2.5" />
+    </tr>
+  )
 }
 
 // Money leaving the till, shown in the same columns as a sale so a day reads as

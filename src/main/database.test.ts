@@ -558,6 +558,47 @@ describe('debt status per sale', () => {
   })
 })
 
+describe('debt payments listed for Transactions', () => {
+  it('lists every repayment newest first, with method, who took it, and the sale it came with', () => {
+    sell({ customerName: 'Mama Njeri', items: [{ productId: maize.id, quantityKg: 3, unitPricePerKg: 100 }], cashPaid: 0 })
+    db.recordDebtRepayment(
+      { shiftId: shift.id, customerName: 'mama njeri', amountPaid: 100, paymentMethod: 'MPESA' },
+      owner
+    )
+    const sale = sell({
+      customerName: 'Mama Njeri',
+      items: [{ productId: maize.id, quantityKg: 1, unitPricePerKg: 100 }],
+      cashPaid: 100,
+      debtRepayment: { amount: 50, paymentMethod: 'CASH' },
+    })
+
+    const rows = db.listRecentDebtRepayments(10)
+    expect(rows.map((r) => [r.amountPaid, r.paymentMethod, r.saleId, r.status])).toEqual([
+      [50, 'CASH', sale.id, 'COMPLETED'],
+      [100, 'MPESA', null, 'COMPLETED'],
+    ])
+    expect(rows.every((r) => r.customerName === 'Mama Njeri' && r.recordedBy === 'Owner')).toBe(true)
+  })
+
+  it('falls back to the shift holder for repayments recorded before the column existed', () => {
+    sell({ customerName: 'Mama Njeri', items: [{ productId: maize.id, quantityKg: 1, unitPricePerKg: 100 }], cashPaid: 0 })
+    db.recordDebtRepayment({ shiftId: shift.id, customerName: 'Mama Njeri', amountPaid: 40, paymentMethod: 'CASH' })
+    expect(db.listRecentDebtRepayments(10)[0].recordedBy).toBe(shift.userName)
+  })
+
+  it('keeps a repayment reversed by a voided sale on the list, marked VOID', () => {
+    sell({ customerName: 'Mama Njeri', items: [{ productId: maize.id, quantityKg: 1, unitPricePerKg: 100 }], cashPaid: 0 })
+    const sale = sell({
+      customerName: 'Mama Njeri',
+      items: [{ productId: maize.id, quantityKg: 1, unitPricePerKg: 100 }],
+      cashPaid: 100,
+      debtRepayment: { amount: 60, paymentMethod: 'CASH' },
+    })
+    db.voidSale(sale.id, 'Customer changed mind', owner)
+    expect(db.listRecentDebtRepayments(10).map((r) => r.status)).toEqual(['VOID'])
+  })
+})
+
 describe('stock processing', () => {
   // The cost accessor is private; the average it returns is what a sale later reads back.
   const costOf = (productId: number) =>

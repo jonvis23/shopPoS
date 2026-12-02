@@ -59,21 +59,23 @@ const PROCESSING_STEPS: Step[] = [
   },
 ]
 
+// Debt payments in Transactions. Shared by the What's new tour and the full ? guide.
+const DEBT_PAID_STEP: Step = {
+  view: 'transactions',
+  target: 'filter-repaid',
+  title: 'Debt paid',
+  body: 'When a customer pays back what they owe, by cash or M-Pesa, it now shows in Transactions as a green Debt paid row. Press Debt paid at the top to see only those. Each day\'s heading shows how much debt was paid. Press that figure to see how much was cash, how much was M-Pesa, and who paid.',
+}
+
 // Shown once to everyone after an update. Change the version to show a new one.
-export const WHATS_NEW_VERSION = 'processing-2026-10'
+export const WHATS_NEW_VERSION = 'debt-paid-2026-12'
 
 export const WHATS_NEW_STEPS: Step[] = [
   {
     title: "What's new",
-    body: 'You can now clean cereal for display, send cereal to posho, and edit a sale. The app keeps track of every kilo. This short guide shows you the new buttons.',
+    body: 'Debt payments now show in Transactions, next to the day\'s sales. This short guide shows you where.',
   },
-  ...PROCESSING_STEPS,
-  {
-    view: 'transactions',
-    target: 'nav-transactions',
-    title: 'Editing a sale',
-    body: 'In Transactions, press Edit on a sale from this shift to change what was sold. The old sale is kept as voided. A credit sale shows how much is still owed, or Paid once it is cleared.',
-  },
+  DEBT_PAID_STEP,
   {
     target: 'help',
     title: 'Need it again?',
@@ -116,6 +118,7 @@ export const STEPS: Step[] = [
     title: 'Transactions',
     body: 'Every sale and expense is listed here. Search by customer, phone or receipt number, reprint a receipt, edit a sale from this shift, or void a sale that was entered by mistake. A reason is always needed for a void.',
   },
+  DEBT_PAID_STEP,
   {
     view: 'inventory',
     target: 'nav-inventory',
